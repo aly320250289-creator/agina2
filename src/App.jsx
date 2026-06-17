@@ -570,7 +570,14 @@ function ResultsPanel({ results, pages, onExport, onClear }) {
         <div style={{ overflowX: 'auto' }}>
           <table className="data-table">
             <thead>
-              <tr><th>#</th><th>Type</th><th>Data</th><th>Source</th><th>Confidence</th><th>Visual Proof</th></tr>
+              <tr>
+                <th>#</th>
+                <th>Type</th>
+                <th>Data</th>
+                <th>Source</th>
+                <th>Confidence</th>
+                <th>Visual Proof</th>
+              </tr>
             </thead>
             <tbody>
               {filtered.map((item) => (
@@ -668,204 +675,62 @@ export default function App() {
           const hasText = await hasEmbeddedText(file)
           addLog(`PDF has embedded text: ${hasText}`)
 
-          filePages = await extractPdfPages(file, (page, total, stage) => {
-            setProgress(prev => ({
-              ...prev,
-              [fileKey]: { ...prev[fileKey], progress: (page / total) * 30, subLabel: `Rendering page ${page}/${total}`, stage: 'rendering' }
-            }))
-          })
-
-          allPages.push(...filePages)
-
           if (hasText) {
-            const textResults = await extractPdfText(file, (page, total) => {
+            const textResults = await extractPdfText(file, (pageNum, totalPages) => {
               setProgress(prev => ({
                 ...prev,
-                [fileKey]: { ...prev[fileKey], progress: 30 + (page / total) * 30, subLabel: `Extracting text page ${page}/${total}`, stage: 'ocr' }
+                [fileKey]: { label: file.name, progress: (pageNum / totalPages) * 100, subLabel: `Extracting text from page ${pageNum} of ${totalPages}...`, stage: 'parsing' }
+              }))
+            })
+            fileResults = textResults.map((res, idx) => ({ ...res, id: `${fileKey}_text_${idx}` }))
+            addLog(`Extracted ${textResults.length} items using PDF.js text layer`)
+          } else {
+            const renderResults = await extractPdfPages(file, (pageNum, totalPages) => {
+              setProgress(prev => ({
+                ...prev,
+                [fileKey]: { label: file.name, progress: (pageNum / totalPages) * 100, subLabel: `Rendering page ${pageNum} of ${totalPages}...`, stage: 'rendering' }
               }))
             })
 
-            for (const tr of textResults) {
-              const parsed = parseEngineeringData(tr.text, tr.pageNum, tr.words)
-              fileResults.push(...parsed)
-            }
-          } else {
-            for (let i = 0; i < filePages.length; i++) {
-              const page = filePages[i]
-              setProgress(prev => ({
-                ...prev,
-                [fileKey]: { ...prev[fileKey], progress: 30 + ((i + 1) / filePages.length) * 40, subLabel: `OCR page ${page.pageNum}/${filePages.length}`, stage: 'ocr' }
-              }))
-
-              addLog(`OCR on page ${page.pageNum}...`)
-
-              const ocrResult = await ocrPage(page.canvas || page.imageUrl, 'eng', (p) => {
-                setProgress(prev => ({
-                  ...prev,
-                  [fileKey]: { ...prev[fileKey], progress: 30 + ((i + p) / filePages.length) * 40, subLabel: `OCR page ${page.pageNum} — ${Math.round(p * 100)}%` }
-                }))
-              })
-
-              const parsed = parseEngineeringData(ocrResult.text, page.pageNum, ocrResult.words)
-              fileResults.push(...parsed)
-            }
+            filePages = renderResults.pages || renderResults || []
+            fileResults = renderResults.results || []
+            addLog(`Rendered ${filePages.length} pages from PDF`)
           }
-        } else {
-          const imgData = await processImageFile(file)
-          filePages.push(imgData)
-          allPages.push(imgData)
 
-          setProgress(prev => ({ ...prev, [fileKey]: { ...prev[fileKey], progress: 20, subLabel: 'Running OCR...', stage: 'ocr' } }))
-
-          addLog(`OCR on image...`)
-
-          const ocrResult = await ocrPage(imgData.imageUrl, 'eng', (p) => {
-            setProgress(prev => ({ ...prev, [fileKey]: { ...prev[fileKey], progress: 20 + p * 50, subLabel: `OCR — ${Math.round(p * 100)}%` } }))
-          })
-
-          const parsed = parseEngineeringData(ocrResult.text, 1, ocrResult.words)
-          fileResults.push(...parsed)
+          allPages.push(...filePages.map(p => ({ ...p, sourceFile: file.name })))
+          allResults.push(...fileResults.map(r => ({ ...r, id: r.id || `${fileKey}_${Math.random().toString(36).slice(2,9)}`, sourceFile: file.name })))
         }
-
-        const enrichedResults = fileResults.map(r => ({
-          ...r,
-          pageWidth: filePages.find(p => p.pageNum === r.pageNum)?.width || 800,
-          pageHeight: filePages.find(p => p.pageNum === r.pageNum)?.height || 1100
-        }))
-
-        allResults.push(...enrichedResults)
-
-        setProgress(prev => ({ ...prev, [fileKey]: { ...prev[fileKey], progress: 100, subLabel: 'Complete', stage: 'complete' } }))
-        addLog(`Completed ${file.name}: ${enrichedResults.length} items found`)
       }
-
-      const uniqueResults = ensureUniqueItems(allResults)
-      setResults(uniqueResults)
-      setPages(allPages)
-
-      addLog(`Processing complete! ${uniqueResults.length} total items extracted.`)
-
     } catch (err) {
-      console.error('Processing error:', err)
-      setError(`Processing failed: ${err.message}`)
-      addLog(`ERROR: ${err.message}`)
+      console.error(err)
+      setError(err?.message || 'Processing failed')
+      addLog(`Error: ${err?.message || String(err)}`)
     } finally {
+      setResults(prev => ensureUniqueItems(prev.concat(allResults)))
+      setPages(prev => prev.concat(allPages))
       setIsProcessing(false)
+      addLog('Processing complete')
     }
   }, [files, addLog])
 
-  const handleExport = useCallback(() => {
-    const exportData = {
-      exportedAt: new Date().toISOString(),
-      totalItems: results.length,
-      pages: pages.map(p => ({ pageNum: p.pageNum, width: p.width, height: p.height })),
-      items: results.map(r => ({
-        sequenceNumber: r.sequenceNumber,
-        id: r.id,
-        type: r.type,
-        pageNum: r.pageNum,
-        value: r.value,
-        unit: r.unit,
-        raw: r.raw,
-        material: r.material,
-        grade: r.grade,
-        element: r.element,
-        identifier: r.identifier,
-        quantity: r.quantity,
-        diameter: r.diameter,
-        confidence: r.confidence,
-        lineContext: r.lineContext
-      }))
-    }
-
-    const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `engineering-data-extraction-${Date.now()}.json`
-    a.click()
-    URL.revokeObjectURL(url)
-    addLog('Results exported to JSON')
-  }, [results, pages, addLog])
-
-  const handleClear = useCallback(() => {
-    setFiles([])
-    setResults([])
-    setPages([])
-    setProgress({})
-    setError(null)
-    setLogs([])
-  }, [])
-
   return (
-    <div style={{ minHeight: '100vh', padding: '24px 0' }}>
-      <div className="container">
-        <Header />
-
-        <FocusBox 
-          focusNotes={focusNotes} 
-          setFocusNotes={setFocusNotes}
-          focusColor={focusColor}
-          setFocusColor={setFocusColor}
-        />
-
-        <DropZone onFilesDrop={handleFilesDrop} disabled={isProcessing} />
-
-        <FileList files={files} onRemove={removeFile} processingFile={isProcessing ? files[0]?.name : null} />
-
-        {files.length > 0 && !isProcessing && results.length === 0 && (
-          <div className="animate-fade-in" style={{ marginTop: '20px', textAlign: 'center' }}>
-            <button className="btn btn-primary" style={{ padding: '14px 32px', fontSize: '16px' }} onClick={processFiles}>
-              <Building2 size={20} /> Analyze Documents with AI
-            </button>
-            <p style={{ fontSize: '13px', color: 'var(--gray-400)', marginTop: '10px' }}>
-              This will run OCR and extract engineering data entirely in your browser. No data leaves your device.
-            </p>
-          </div>
-        )}
-
-        {isProcessing && (
-          <div className="card" style={{ marginTop: '24px', padding: '24px' }}>
-            <h3 style={{ fontSize: '16px', fontWeight: '600', marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <Loader2 size={18} className="animate-spin" color="var(--primary)" />
-              Processing Documents...
-            </h3>
-            {Object.values(progress).map((p, idx) => <ProgressBar key={idx} {...p} />)}
-
-            <div style={{ 
-              marginTop: '16px', padding: '12px', background: 'var(--gray-900)', 
-              borderRadius: 'var(--radius)', maxHeight: '200px', overflowY: 'auto',
-              fontFamily: 'monospace', fontSize: '12px'
-            }}>
-              {logs.slice(-10).map((log, i) => (
-                <div key={i} style={{ color: '#10b981', marginBottom: '4px' }}>
-                  <span style={{ color: '#6b7280' }}>[{log.time}]</span> {log.message}
-                </div>
-              ))}
-              <div style={{ color: '#6b7280', animation: 'pulse 1.5s infinite' }}>_</div>
-            </div>
-          </div>
-        )}
-
-        {error && (
-          <div className="animate-fade-in" style={{ 
-            marginTop: '20px', padding: '16px 20px', background: '#fef2f2', 
-            border: '1px solid #fecaca', borderRadius: 'var(--radius)',
-            display: 'flex', alignItems: 'center', gap: '10px', color: 'var(--danger)'
-          }}>
-            <AlertCircle size={20} />
-            <span style={{ fontWeight: '500' }}>{error}</span>
-          </div>
-        )}
-
-        <div style={{ marginTop: '24px' }}>
-          <ResultsPanel results={results} pages={pages} onExport={handleExport} onClear={handleClear} />
+    <div style={{ padding: '24px' }}>
+      <Header />
+      <div style={{ display: 'grid', gridTemplateColumns: '320px 1fr', gap: '24px', marginTop: '24px' }}>
+        <div>
+          <FocusBox focusNotes={focusNotes} setFocusNotes={setFocusNotes} focusColor={focusColor} setFocusColor={setFocusColor} />
+          <DropZone onFilesDrop={handleFilesDrop} disabled={isProcessing} />
+          <FileList files={files} onRemove={removeFile} processingFile={isProcessing ? files[0]?.name : null} />
         </div>
 
-        <footer style={{ marginTop: '48px', padding: '24px', textAlign: 'center', color: 'var(--gray-400)', fontSize: '13px' }}>
-          <p>AI Document Analyzer — Powered by Tesseract.js & PDF.js</p>
-          <p style={{ marginTop: '4px' }}>All processing happens locally in your browser. No data is uploaded to any server.</p>
-        </footer>
+        <div>
+          <div style={{ marginBottom: '16px' }}>
+            <button className="btn btn-primary" onClick={processFiles} disabled={isProcessing || files.length === 0}>
+              {isProcessing ? 'Processing...' : 'Start Processing'}
+            </button>
+          </div>
+          <ResultsPanel results={results} pages={pages} onExport={() => {}} onClear={() => { setResults([]); setPages([]) }} />
+        </div>
       </div>
     </div>
   )
